@@ -1,0 +1,353 @@
+{% extends "base.html" %}
+{% block title %}Recovery — {{ scenario | capitalize }}{% endblock %}
+
+{% block content %}
+{% if scenario == "memory" %}
+<div id="mem-monitor" style="
+    position: fixed; top: 70px; right: 20px; z-index: 999;
+    background: #1a1a2e; border: 1px solid #333; border-radius: 8px;
+    padding: 12px 16px; min-width: 200px; font-family: monospace;
+">
+    <div style="font-size:0.7rem;color:#888;margin-bottom:6px;text-transform:uppercase;letter-spacing:1px;">Live Memory</div>
+    <div id="mm-bar-wrap" style="background:#2a2a3e;border-radius:4px;height:8px;margin-bottom:6px;">
+        <div id="mm-bar" style="background:#3b82f6;height:8px;border-radius:4px;width:0%;transition:width 0.5s;"></div>
+    </div>
+    <div id="mm-text" style="font-size:0.85rem;color:#e2e8f0;">Loading...</div>
+    <div id="mm-source" style="font-size:0.65rem;color:#555;margin-top:3px;"></div>
+</div>
+<script>
+(function() {
+    async function pollMem() {
+        try {
+            const d = await (await fetch('/api/metrics')).json();
+            const m = d.memory;
+            document.getElementById('mm-bar').style.width = m.percent + '%';
+            document.getElementById('mm-bar').style.background =
+                m.percent > 85 ? '#ef4444' : m.percent > 65 ? '#f59e0b' : '#3b82f6';
+            document.getElementById('mm-text').textContent =
+                m.used_mb + ' MB / ' + m.total_mb + ' MB (' + m.percent + '%)';
+            document.getElementById('mm-source').textContent = 'src: ' + (m.source || 'unknown');
+        } catch(e) {}
+    }
+    pollMem();
+    setInterval(pollMem, 2000);
+})();
+</script>
+{% endif %}
+<div class="page-header" style="display:flex;align-items:flex-start;justify-content:space-between">
+    <div>
+        <h1>{{ scenario | capitalize }} — Recovery Workflow</h1>
+        <p class="page-sub">Graduated recovery. Run each step in order. Read output before proceeding. <strong>Never skip steps.</strong></p>
+    </div>
+    <a href="/" class="btn btn-sm" style="margin-top:4px">← Dashboard</a>
+</div>
+<div id="workflowContainer"></div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+const SCENARIO = "{{ scenario }}";
+
+const WORKFLOWS = {
+    cpu: [
+        { id:"diagnose", badge:"DIAGNOSE", title:"Identify the Problem",      desc:"Auto-detects whether nginx or a rogue process is the culprit. Read-only — safe to run at any time.", btn:"Run Diagnosis" },
+        { id:"step1",    badge:"STEP 1",   title:"Lower Priority (renice +19)", desc:"Non-destructive. The process keeps running at the lowest scheduling priority.", btn:"Run Step 1" },
+        { id:"step2",    badge:"STEP 2",   title:"Escalate",                   desc:"If renice did not contain the problem this step escalates based on the culprit.", btn:"Run Step 2" }
+    ],
+    memory: [
+        { id:"diagnose", badge:"DIAGNOSE", title:"Identify Memory Consumers",      desc:"Lists top memory consumers, available RAM, and OOM kill events from dmesg.", btn:"Run Diagnosis" },
+        { id:"step1",    badge:"STEP 1",   title:"Free Page Cache",               desc:"Drops page/slab cache (drop_caches). Application memory is untouched. Non-destructive.", btn:"Run Step 1" },
+        { id:"step2",    badge:"STEP 2",   title:"Renice Memory Consumer",        desc:"Lowers scheduling priority of the top memory consumer to reduce further allocation.", btn:"Run Step 2" },
+        { id:"step3",    badge:"STEP 3",   title:"Terminate + Collect Evidence",  desc:"Kills the process. Collects OOM events and nginx logs as forensic evidence.", btn:"Run Step 3" }
+    ],
+    disk: [
+        { id:"diagnose", badge:"DIAGNOSE", title:"Identify Disk Usage",           desc:"Shows df -h, finds large files in /tmp, checks nginx error log for disk errors.", btn:"Run Diagnosis" },
+        { id:"step1",    badge:"STEP 1",   title:"Remove Simulation Fill File",   desc:"Removes /tmp/bigfile. Immediately frees the allocated space.", btn:"Run Step 1" },
+        { id:"step2",    badge:"STEP 2",   title:"Rotate / Truncate Nginx Logs", desc:"Truncates nginx access and error logs to free space consumed by log growth.", btn:"Run Step 2" },
+        { id:"step3",    badge:"STEP 3",   title:"Emergency Cleanup",             desc:"Removes all files over 100MB and log files over 10MB from /tmp. Last resort.", btn:"Run Step 3" }
+    ],
+    network: [
+        { id:"diagnose", badge:"DIAGNOSE", title:"Identify Network Rules",        desc:"Lists iptables INPUT/OUTPUT chains and checks whether port 8080 is reachable.", btn:"Run Diagnosis" },
+        { id:"step1",    badge:"STEP 1",   title:"Remove DROP Rules",             desc:"Removes the DROP rules added by the simulation from INPUT and OUTPUT chains.", btn:"Run Step 1" },
+        { id:"step2",    badge:"STEP 2",   title:"Flush INPUT/OUTPUT Chains",    desc:"Flushes all rules from INPUT and OUTPUT. Targeted removal was insufficient.", btn:"Run Step 2" },
+        { id:"step3",    badge:"STEP 3",   title:"Full iptables Reset",           desc:"Flushes all chains and resets all policies to ACCEPT. Nuclear option.", btn:"Run Step 3" }
+    ]
+};
+
+let culpritIsNginx = false;
+let step2Endpoint  = 'step2';
+const steps        = WORKFLOWS[SCENARIO] || WORKFLOWS.cpu;
+
+// ── Build DOM ─────────────────────────────────────────────────────────────
+function buildWorkflow() {
+    const c = document.getElementById('workflowContainer');
+    steps.forEach((s, i) => {
+        c.innerHTML += `
+        <div class="rec-card ${i > 0 ? 'locked' : ''}" id="card-${s.id}">
+            <div class="rec-header">
+                <div class="rec-title-row">
+                    <span class="rec-badge">${s.badge}</span>
+                    <span class="rec-title" id="title-${s.id}">${s.title}</span>
+                    <span class="rec-check" id="check-${s.id}" style="display:none">✓ Complete</span>
+                </div>
+                <p class="rec-desc" id="desc-${s.id}">${s.desc}</p>
+            </div>
+            <div class="rec-body">
+                <button class="btn btn-step ${i > 0 ? '' : ''}"
+                        onclick="runStep('${s.id}')"
+                        ${i > 0 ? 'disabled' : ''}
+                        id="btn-${s.id}">${s.btn}</button>
+                <div class="rec-output-wrap" id="wrap-${s.id}" style="display:none">
+                    <div class="rec-output" id="out-${s.id}"></div>
+                </div>
+                <div class="rec-next" id="next-${s.id}" style="display:none"></div>
+            </div>
+        </div>`;
+    });
+    c.innerHTML += `
+    <div class="rec-card" id="card-restart" style="display:none">
+        <div class="rec-header">
+            <div class="rec-title-row">
+                <span class="rec-badge rec-badge-ok">RESTORE</span>
+                <span class="rec-title">Restart Nginx</span>
+            </div>
+            <p class="rec-desc">Restart nginx after termination. Only after root cause is understood.</p>
+        </div>
+        <div class="rec-body">
+            <button class="btn btn-recover" onclick="restartNginx()" id="btn-restart">Restart Nginx</button>
+            <div class="rec-output-wrap" id="wrap-restart" style="display:none">
+                <div class="rec-output" id="out-restart"></div>
+            </div>
+        </div>
+    </div>`;
+}
+
+// ── Render output ─────────────────────────────────────────────────────────
+// Parses === SECTION === markers and renders each section as a titled block
+function renderOutput(stepId, data, state) {
+    const wrap = document.getElementById('wrap-' + stepId);
+    const out  = document.getElementById('out-'  + stepId);
+    wrap.style.display = 'block';
+
+    const raw = data.output || data.message || '';
+
+    // Parse === Section Title === markers
+    // Strategy: find all === ... === occurrences and split around them
+    const TOKEN = /===([^=]+)===/g;
+    let html = '';
+    let lastIndex = 0;
+    let match;
+
+    // Collect all matches with their positions
+    const matches = [];
+    let m;
+    const re = /===([^=]+)===/g;
+    while ((m = re.exec(raw)) !== null) {
+        matches.push({ start: m.index, end: m.index + m[0].length, title: m[1].trim() });
+    }
+
+    if (matches.length === 0) {
+        // No section markers at all — render as plain pre
+        html = `<pre class="out-pre">${escHtml(raw.trim())}</pre>`;
+    } else {
+        // Content before first marker
+        const before = raw.slice(0, matches[0].start).trim();
+        if (before) html += `<pre class="out-pre">${escHtml(before)}</pre>`;
+
+        for (let i = 0; i < matches.length; i++) {
+            const { end, title } = matches[i];
+            const nextStart = i + 1 < matches.length ? matches[i+1].start : raw.length;
+            const content   = raw.slice(end, nextStart).trim();
+            html += `<div class="out-section-title">${escHtml(title)}</div>`;
+            if (content) html += `<pre class="out-pre">${escHtml(content)}</pre>`;
+        }
+    }
+
+    // Append the next_step hint inline
+    if (data.next_step) {
+        html += `<div class="out-hint">→ ${escHtml(data.next_step)}</div>`;
+    }
+
+    out.innerHTML = html;
+    out.className = 'rec-output ' + (state || (data.success ? 'success' : 'error'));
+
+    // Show completion check
+    const check = document.getElementById('check-' + stepId);
+    if (check) { check.style.display = 'inline-block'; }
+
+    const btn = document.getElementById('btn-' + stepId);
+    if (btn) {
+        btn.textContent = 'Re-run';
+        btn.classList.remove('btn-running');
+        btn.disabled = false;
+    }
+}
+
+function escHtml(s) {
+    return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+}
+
+// ── Run a step ────────────────────────────────────────────────────────────
+async function runStep(stepId) {
+    const btn  = document.getElementById('btn-'  + stepId);
+    const wrap = document.getElementById('wrap-' + stepId);
+    const out  = document.getElementById('out-'  + stepId);
+
+    btn.disabled    = true;
+    btn.textContent = 'Running…';
+    btn.classList.add('btn-running');
+    wrap.style.display = 'block';
+    out.innerHTML   = '<span class="out-spinner">⟳</span> Running — please wait…';
+    out.className   = 'rec-output pending';
+
+    const endpoint = (stepId === 'step2' && SCENARIO === 'cpu') ? step2Endpoint : stepId;
+
+    try {
+        const r = await fetch(`/api/recovery/${SCENARIO}/${endpoint}`, { method: 'POST' });
+        const d = await r.json();
+        renderOutput(stepId, d);
+        handlePostStep(stepId, d);
+    } catch(e) {
+        out.textContent = 'Request failed: ' + e.message;
+        out.className   = 'rec-output error';
+        btn.disabled    = false;
+        btn.textContent = 'Retry';
+        btn.classList.remove('btn-running');
+    }
+}
+
+function handlePostStep(stepId, d) {
+    if (stepId === 'diagnose') {
+        if (SCENARIO === 'cpu') {
+            culpritIsNginx = d.is_nginx || false;
+            updateCpuLabels(culpritIsNginx);
+        }
+        unlock('step1');
+    }
+    if (stepId === 'step1') { unlock('step2'); }
+    if (stepId === 'step2') {
+        // For CPU+nginx path, step3 is the restore-priority step
+        if (SCENARIO === 'cpu' && culpritIsNginx) unlock('step3');
+        // For memory/disk/network, step2 always unlocks step3
+        if (SCENARIO !== 'cpu') unlock('step3');
+        if (d.output && (d.output.includes('unreachable') || d.output.includes('WARNING'))) showRestart();
+    }
+    if (stepId === 'step3') {
+        if (d.terminated) showRestart();
+    }
+}
+
+function unlock(stepId) {
+    const btn  = document.getElementById('btn-'  + stepId);
+    const card = document.getElementById('card-' + stepId);
+    if (btn)  { btn.disabled = false; }
+    if (card) { card.classList.remove('locked'); }
+}
+
+function showRestart() {
+    document.getElementById('card-restart').style.display = 'block';
+}
+
+// ── CPU label updates ─────────────────────────────────────────────────────
+function updateCpuLabels(isNginx) {
+    if (isNginx) {
+        step2Endpoint = 'step2';
+        set('title-step1', 'Lower nginx Priority (renice +19)');
+        set('desc-step1',  'Non-destructive — nginx stays running at lowest scheduling priority.');
+        set('title-step2', 'Graceful nginx Restart');
+        set('desc-step2',  'nginx -s reload — clears runaway workers without full downtime.');
+        // Inject step3 before restart card
+        const s3 = document.createElement('div');
+        s3.className = 'rec-card locked';
+        s3.id = 'card-step3';
+        s3.innerHTML = `
+            <div class="rec-header">
+                <div class="rec-title-row">
+                    <span class="rec-badge">STEP 3</span>
+                    <span class="rec-title">Restore Priority and Monitor</span>
+                    <span class="rec-check" id="check-step3" style="display:none">✓ Complete</span>
+                </div>
+                <p class="rec-desc">Restores nginx to renice 0. If CPU spikes again immediately, collects logs and terminates.</p>
+            </div>
+            <div class="rec-body">
+                <button class="btn btn-step" onclick="runStep('step3')" disabled id="btn-step3">Run Step 3</button>
+                <div class="rec-output-wrap" id="wrap-step3" style="display:none">
+                    <div class="rec-output" id="out-step3"></div>
+                </div>
+                <div class="rec-next" id="next-step3" style="display:none"></div>
+            </div>`;
+        document.getElementById('card-restart').before(s3);
+    } else {
+        step2Endpoint = 'step2-kill';
+        set('title-step1', 'Lower Process Priority (renice +19)');
+        set('desc-step1',  'Process keeps running at the lowest scheduling priority. Non-destructive.');
+        set('title-step2', 'Terminate Rogue Process');
+        set('desc-step2',  'Kills all stress-ng workers (SIGTERM then SIGKILL). Verifies nginx health after kill.');
+    }
+}
+
+function set(id, val) {
+    const el = document.getElementById(id);
+    if (el) el.textContent = val;
+}
+
+// ── Nginx restart ─────────────────────────────────────────────────────────
+async function restartNginx() {
+    const btn  = document.getElementById('btn-restart');
+    const wrap = document.getElementById('wrap-restart');
+    const out  = document.getElementById('out-restart');
+    btn.disabled    = true;
+    btn.textContent = 'Restarting…';
+    wrap.style.display = 'block';
+    out.innerHTML   = '<span class="out-spinner">⟳</span> Restarting nginx…';
+    out.className   = 'rec-output pending';
+    try {
+        const d = await (await fetch('/api/recovery/cpu/restart', { method: 'POST' })).json();
+        renderOutput('restart', d);
+        btn.textContent = d.success ? '✓ Nginx Running' : 'Retry';
+        btn.disabled    = d.success;
+    } catch(e) {
+        out.textContent = 'Failed: ' + e.message;
+        out.className   = 'rec-output error';
+        btn.disabled    = false;
+        btn.textContent = 'Retry';
+    }
+}
+
+// ── Restore state from server on page load ────────────────────────────────
+async function restoreState() {
+    try {
+        const saved = await (await fetch(`/api/recovery-state/${SCENARIO}`)).json();
+        if (!saved || Object.keys(saved).length === 0) return;
+
+        const order = steps.map(s => s.id);
+
+        for (let i = 0; i < order.length; i++) {
+            const stepId = order[i];
+            const data   = saved[stepId];
+            if (!data) break; // stop at first uncompleted step
+
+            // Restore output
+            renderOutput(stepId, data, data.success ? 'success' : 'error');
+
+            // Unlock next step
+            if (i + 1 < order.length) unlock(order[i + 1]);
+
+            // Apply CPU label logic if diagnose was saved
+            if (stepId === 'diagnose' && SCENARIO === 'cpu') {
+                culpritIsNginx = data.is_nginx || false;
+                updateCpuLabels(culpritIsNginx);
+            }
+
+            // Handle post-step side effects during restore
+            handlePostStep(stepId, data);
+        }
+    } catch(e) {
+        console.warn('State restore failed:', e);
+    }
+}
+
+buildWorkflow();
+restoreState();
+</script>
+{% endblock %}

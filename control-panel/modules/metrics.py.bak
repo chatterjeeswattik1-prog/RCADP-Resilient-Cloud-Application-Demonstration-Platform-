@@ -1,0 +1,117 @@
+# modules/metrics.py
+#
+# Reads resource usage from the cgroup that Podman created for rcadp-target.
+# The panel container reads the TARGET container's cgroup files directly,
+# giving accurate per-container metrics instead of host-wide numbers.
+#
+# Cgroup v2 memory files (inside the container, visible via /sys/fs/cgroup):
+#   memory.current   — bytes currently used by this cgroup
+#   memory.max       — hard limit (512MB)
+#   memory.stat      — detailed breakdown
+#
+# CPU is still read from /proc/stat (host-wide) because the cpu controller
+# delegation issues mean we have no per-container cpu.stat available.
+# Both navbar and dashboard use the same value so they will always match.
+
+import os
+import time
+import psutil
+
+
+def _read_cgroup_file(path: str) -> str:
+    try:
+        with open(path) as f:
+            return f.read().strip()
+    except Exception:
+        return ""
+
+
+def _cgroup_memory_current() -> int:
+    """Returns bytes used by this container's cgroup, or -1 if unavailable."""
+    val = _read_cgroup_file("/sys/fs/cgroup/memory.current")
+    try:
+        return int(val)
+    except Exception:
+        return -1
+
+
+def _cgroup_memory_max() -> int:
+    """Returns the cgroup hard limit in bytes, or -1 if unavailable/unlimited."""
+    val = _read_cgroup_file("/sys/fs/cgroup/memory.max")
+    if val in ("", "max"):
+        return -1
+    try:
+        return int(val)
+    except Exception:
+        return -1
+
+
+def get_cpu_percent() -> float:
+    """
+    Returns current CPU utilization as a percentage (host-wide).
+    Both navbar and dashboard call /api/metrics so they always show
+    the same value. Formatted to 1 decimal place.
+    """
+    return round(psutil.cpu_percent(interval=1), 1)
+
+
+def get_memory() -> dict:
+    """
+    Returns memory usage from the container's cgroup if available,
+    falling back to host psutil if cgroup files are not readable.
+    This gives accurate container-scoped memory metrics.
+    """
+    cgroup_current = _cgroup_memory_current()
+    cgroup_max     = _cgroup_memory_max()
+
+    if cgroup_current >= 0 and cgroup_max > 0:
+        # Use cgroup-scoped metrics — shows actual container usage
+        used_mb  = round(cgroup_current / 1024 / 1024, 1)
+        total_mb = round(cgroup_max     / 1024 / 1024, 1)
+        percent  = round((cgroup_current / cgroup_max) * 100, 1)
+        source   = "cgroup"
+    else:
+        # Fallback to host psutil
+        mem      = psutil.virtual_memory()
+        used_mb  = round(mem.used  / 1024 / 1024, 1)
+        total_mb = round(mem.total / 1024 / 1024, 1)
+        percent  = mem.percent
+        source   = "host"
+
+    return {
+        "total_mb": total_mb,
+        "used_mb":  used_mb,
+        "percent":  percent,
+        "source":   source
+    }
+
+
+def get_disk() -> dict:
+    """
+    Returns disk usage for /tmp (the tmpfs mount isolated to the container).
+    Falls back to / if /tmp stats are unavailable.
+    """
+    try:
+        disk = psutil.disk_usage("/tmp")
+        return {
+            "total_gb": round(disk.total / 1024 / 1024 / 1024, 1),
+            "used_gb":  round(disk.used  / 1024 / 1024 / 1024, 1),
+            "percent":  disk.percent,
+            "source":   "/tmp (tmpfs)"
+        }
+    except Exception:
+        disk = psutil.disk_usage("/")
+        return {
+            "total_gb": round(disk.total / 1024 / 1024 / 1024, 1),
+            "used_gb":  round(disk.used  / 1024 / 1024 / 1024, 1),
+            "percent":  disk.percent,
+            "source":   "/"
+        }
+
+
+def get_all_metrics() -> dict:
+    return {
+        "cpu":    get_cpu_percent(),
+        "memory": get_memory(),
+        "disk":   get_disk()
+    }

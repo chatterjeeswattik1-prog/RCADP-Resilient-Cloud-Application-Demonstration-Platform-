@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>RCADP — {% block title %}{% endblock %}</title>
+    <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+
+<nav class="navbar">
+    <div class="nav-brand">
+        <span class="brand-mark">RCADP</span>
+        <span class="brand-sep">/</span>
+        <span class="brand-sub">Resilient Cloud Application Demo Platform</span>
+    </div>
+    <div class="nav-links">
+        <a href="/"         class="nav-link {% if request.url.path == '/' %}active{% endif %}">Dashboard</a>
+        <a href="/logs"     class="nav-link {% if request.url.path == '/logs' %}active{% endif %}">Logs</a>
+        <a href="/docs"     class="nav-link" target="_blank">API Docs ↗</a>
+    </div>
+    <div class="nav-health">
+        <span class="health-dot" id="healthDot"></span>
+        <span class="health-label" id="healthLabel">Checking...</span>
+    </div>
+</nav>
+
+<div class="main-wrap">
+    {% block content %}{% endblock %}
+</div>
+
+<script>
+async function pollHealth() {
+    try {
+        const r = await fetch('/api/metrics');
+        const d = await r.json();
+        const dot   = document.getElementById('healthDot');
+        const label = document.getElementById('healthLabel');
+        const cpu = parseFloat(d.cpu).toFixed(1);
+        if (cpu > 85) {
+            dot.className     = 'health-dot critical';
+            label.textContent = 'Host CPU ' + cpu + '% — CRITICAL';
+        } else if (cpu > 65) {
+            dot.className     = 'health-dot warning';
+            label.textContent = 'Host CPU ' + cpu + '% — WARNING';
+        } else {
+            dot.className     = 'health-dot healthy';
+            label.textContent = 'Host CPU ' + cpu + '% — Normal';
+        }
+    } catch {
+        document.getElementById('healthDot').className  = 'health-dot unknown';
+        document.getElementById('healthLabel').textContent = 'Target unreachable';
+    }
+}
+pollHealth();
+setInterval(pollHealth, 2000);
+</script>
+
+{% block scripts %}{% endblock %}
+</body>
+</html>

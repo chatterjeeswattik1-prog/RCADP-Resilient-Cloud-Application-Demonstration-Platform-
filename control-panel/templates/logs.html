@@ -1,0 +1,118 @@
+{% extends "base.html" %}
+{% block title %}Logs{% endblock %}
+
+{% block content %}
+<div class="page-header">
+    <div>
+        <h1>Log Viewer</h1>
+        <p class="page-desc">
+            Nginx access log, error log, and kernel messages from <code>rcadp-target</code>.
+            The access log streams live — new lines appear as Nginx writes them.
+        </p>
+    </div>
+    <div class="header-actions">
+        <button class="btn btn-sm" onclick="loadAllLogs()">Refresh All</button>
+    </div>
+</div>
+
+<section class="section">
+    <div class="log-toolbar">
+        <h2 class="section-heading" style="margin:0">Access Log — Live Stream</h2>
+        <div style="display:flex; gap:8px; margin-left:auto;">
+            <button class="btn btn-sm" onclick="toggleStream()" id="streamToggle">Pause</button>
+            <button class="btn btn-sm" onclick="clearLog('accessLog')">Clear Display</button>
+        </div>
+    </div>
+    <div class="log-box" id="accessLog">
+        <div class="log-line muted">Waiting for log stream...</div>
+    </div>
+</section>
+
+<section class="section">
+    <div class="log-toolbar">
+        <h2 class="section-heading" style="margin:0">Error Log</h2>
+    </div>
+    <div class="log-box" id="errorLog">
+        <div class="log-line muted">Loading...</div>
+    </div>
+</section>
+
+<section class="section">
+    <div class="log-toolbar">
+        <h2 class="section-heading" style="margin:0">Kernel Messages (dmesg)</h2>
+        <span class="section-note">OOM kill events will appear here during memory exhaustion.</span>
+    </div>
+    <div class="log-box" id="dmesgLog">
+        <div class="log-line muted">Loading...</div>
+    </div>
+</section>
+{% endblock %}
+
+{% block scripts %}
+<script>
+let streaming   = true;
+let eventSource = null;
+
+async function loadAllLogs() {
+    try {
+        const r = await fetch('/api/logs?lines=50');
+        const d = await r.json();
+        renderLog('errorLog', d.error);
+        renderLog('dmesgLog', d.dmesg);
+    } catch(e) {
+        console.warn('Log load failed:', e);
+    }
+}
+
+function renderLog(elementId, lines) {
+    const box = document.getElementById(elementId);
+    box.innerHTML = '';
+    if (!lines || lines.length === 0) {
+        box.innerHTML = '<div class="log-line muted">No entries found.</div>';
+        return;
+    }
+    lines.forEach(line => {
+        const div = document.createElement('div');
+        div.className = 'log-line' + (line.toLowerCase().includes('error') || line.toLowerCase().includes('crit') ? ' log-error' : '');
+        div.textContent = line;
+        box.appendChild(div);
+    });
+    box.scrollTop = box.scrollHeight;
+}
+
+function startStream() {
+    eventSource = new EventSource('/api/logs/stream');
+    const box = document.getElementById('accessLog');
+    box.innerHTML = '';
+
+    eventSource.onmessage = function(e) {
+        if (!streaming) return;
+        const div = document.createElement('div');
+        div.className   = 'log-line log-new';
+        div.textContent = e.data;
+        box.appendChild(div);
+        box.scrollTop = box.scrollHeight;
+        setTimeout(() => div.classList.remove('log-new'), 1500);
+    };
+
+    eventSource.onerror = function() {
+        const div = document.createElement('div');
+        div.className   = 'log-line muted';
+        div.textContent = '[Stream disconnected — will retry]';
+        box.appendChild(div);
+    };
+}
+
+function toggleStream() {
+    streaming = !streaming;
+    document.getElementById('streamToggle').textContent = streaming ? 'Pause' : 'Resume';
+}
+
+function clearLog(id) {
+    document.getElementById(id).innerHTML = '';
+}
+
+loadAllLogs();
+startStream();
+</script>
+{% endblock %}

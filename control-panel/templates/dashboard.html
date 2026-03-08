@@ -1,0 +1,206 @@
+{% extends "base.html" %}
+{% block title %}Dashboard{% endblock %}
+
+{% block content %}
+<div class="page-header">
+    <div>
+        <h1>System Dashboard</h1>
+        <p class="page-sub">Live host system metrics (shared kernel with target container). Trigger a failure scenario then use the Recovery Workflow to begin graduated recovery.</p>
+    </div>
+</div>
+
+<section class="section">
+    <div class="section-title">Live Metrics — Host System (via /proc)</div>
+    <div class="metrics-grid">
+        <div class="metric-card" id="cpuCard">
+            <div class="metric-label">CPU Utilization</div>
+            <div class="metric-value" id="cpuVal">—</div>
+            <div class="progress-bar"><div class="progress-fill" id="cpuBar"></div></div>
+            <div class="metric-sub">Source: /proc/stat</div>
+            <div class="metric-source" id="cpuSource" style="font-size:0.7rem;color:#666;margin-top:2px;"></div>
+        </div>
+        <div class="metric-card" id="memCard">
+            <div class="metric-label">Memory Usage</div>
+            <div class="metric-value" id="memVal">—</div>
+            <div class="progress-bar"><div class="progress-fill" id="memBar"></div></div>
+            <div class="metric-sub" id="memDetail">Loading...</div>
+        </div>
+        <div class="metric-card" id="diskCard">
+            <div class="metric-label">Disk Usage</div>
+            <div class="metric-value" id="diskVal">—</div>
+            <div class="progress-bar"><div class="progress-fill" id="diskBar"></div></div>
+            <div class="metric-sub" id="diskDetail">Loading...</div>
+        </div>
+    </div>
+</section>
+
+<section class="section">
+    <div class="section-title">Failure Simulation</div>
+    <p class="section-desc">Each scenario runs real commands inside <code>rcadp-target</code>. Only one simulation can be active at a time.</p>
+    <div class="failure-grid">
+
+        <div class="failure-card" id="fc-cpu">
+            <div class="failure-header">
+                <span class="failure-icon">⚡</span>
+                <span class="failure-name">CPU Starvation</span>
+                <span class="sim-badge" id="badge-cpu" style="display:none">ACTIVE</span>
+            </div>
+            <div class="failure-cmd">stress-ng --cpu 0 --timeout &lt;duration&gt;s</div>
+            <p class="failure-desc">Saturates all CPU cores. Nginx workers are killed to simulate watchdog termination after CPU starvation.</p>
+            <div class="failure-controls">
+                <span class="input-label">Duration (s)</span>
+                <input type="number" id="cpuDur" value="120" min="30" max="600" class="input-field">
+                <button class="btn btn-trigger" id="btn-sim-cpu" onclick="simulate('cpu')">Start Simulation</button>
+                <a href="/recovery/cpu" class="btn btn-recover" id="rec-cpu">Recovery Workflow →</a>
+            </div>
+            <div class="failure-result" id="cpuSimResult"></div>
+        </div>
+
+        <div class="failure-card" id="fc-memory">
+            <div class="failure-header">
+                <span class="failure-icon">🧠</span>
+                <span class="failure-name">Memory Exhaustion</span>
+                <span class="sim-badge" id="badge-memory" style="display:none">ACTIVE</span>
+            </div>
+            <div class="failure-cmd">stress-ng --vm 1 --vm-bytes &lt;size&gt;M --vm-keep</div>
+            <p class="failure-desc">Allocates a fixed amount of RAM to cause memory pressure. Nginx workers killed to simulate OOM termination. Safe on any host.</p>
+            <div class="failure-controls">
+                <span class="input-label">Size (MB)</span>
+                <input type="number" id="memMB" value="400" min="256" max="2000" class="input-field">
+                <span class="input-label">Duration (s)</span>
+                <input type="number" id="memDur" value="300" min="60" max="600" class="input-field">
+                <button class="btn btn-trigger" id="btn-sim-memory" onclick="simulate('memory')">Start Simulation</button>
+                <a href="/recovery/memory" class="btn btn-recover" id="rec-memory">Recovery Workflow →</a>
+            </div>
+            <div class="failure-result" id="memSimResult"></div>
+        </div>
+
+        <div class="failure-card" id="fc-disk">
+            <div class="failure-header">
+                <span class="failure-icon">💾</span>
+                <span class="failure-name">Disk Exhaustion</span>
+                <span class="sim-badge" id="badge-disk" style="display:none">ACTIVE</span>
+            </div>
+            <div class="failure-cmd">fallocate -l &lt;size&gt;G /tmp/bigfile</div>
+            <p class="failure-desc">Fills the disk. Nginx will fail to write logs — "No space left on device".</p>
+            <div class="failure-controls">
+                <span class="input-label">Size (GB)</span>
+                <input type="number" id="diskSize" value="2" min="1" max="10" class="input-field">
+                <button class="btn btn-trigger" id="btn-sim-disk" onclick="simulate('disk')">Start Simulation</button>
+                <a href="/recovery/disk" class="btn btn-recover" id="rec-disk">Recovery Workflow →</a>
+            </div>
+            <div class="failure-result" id="diskSimResult"></div>
+        </div>
+
+        <div class="failure-card" id="fc-network">
+            <div class="failure-header">
+                <span class="failure-icon">🔌</span>
+                <span class="failure-name">Network Failure</span>
+                <span class="sim-badge" id="badge-network" style="display:none">ACTIVE</span>
+            </div>
+            <div class="failure-cmd">iptables -I INPUT/OUTPUT 1 -p tcp --dport/sport 8080 -j DROP</div>
+            <p class="failure-desc">Blocks all traffic on port 8080. Target app becomes unreachable. Control panel stays up.</p>
+            <div class="failure-controls" style="justify-content:flex-end">
+                <button class="btn btn-trigger" id="btn-sim-network" onclick="simulate('network')">Start Simulation</button>
+                <a href="/recovery/network" class="btn btn-recover" id="rec-network">Recovery Workflow →</a>
+            </div>
+            <div class="failure-result" id="networkSimResult"></div>
+        </div>
+
+    </div>
+</section>
+{% endblock %}
+
+{% block scripts %}
+<script>
+const SCENARIOS = ['cpu', 'memory', 'disk', 'network'];
+
+// ── Metrics ───────────────────────────────────────────────────────────────
+async function refreshMetrics() {
+    try {
+        const d = await (await fetch('/api/metrics')).json();
+        setMetric('cpu',  d.cpu,             null);
+        setMetric('mem',  d.memory.percent,  d.memory.used_mb  + ' MB / ' + d.memory.total_mb + ' MB');
+        document.getElementById('memDetail').textContent = 'Source: ' + (d.memory.source === 'cgroup' ? 'container cgroup (512MB limit)' : 'host /proc/meminfo');
+        const memSrc = document.getElementById('memSource');
+        if (memSrc) memSrc.textContent = 'Source: ' + (d.memory.source || 'unknown');
+        setMetric('disk', d.disk.percent,    d.disk.used_gb    + ' GB / ' + d.disk.total_gb   + ' GB');
+        document.getElementById('diskDetail').textContent = 'Source: ' + (d.disk.source || '/');
+    } catch(e) { console.warn('Metrics error:', e); }
+}
+
+function setMetric(prefix, pct, detail) {
+    document.getElementById(prefix + 'Val').textContent = pct.toFixed(1) + '%';
+    const fill = document.getElementById(prefix + 'Bar');
+    fill.style.width = Math.min(pct, 100) + '%';
+    fill.className   = 'progress-fill' + (pct > 85 ? ' critical' : pct > 65 ? ' warning' : '');
+    const card = document.getElementById(prefix + 'Card');
+    card.className   = 'metric-card'   + (pct > 85 ? ' card-critical' : pct > 65 ? ' card-warning' : '');
+    const det = document.getElementById(prefix + 'Detail');
+    if (det && detail) det.textContent = detail;
+}
+
+// ── State ─────────────────────────────────────────────────────────────────
+async function refreshState() {
+    try {
+        const s = await (await fetch('/api/state')).json();
+        const active = s.active_simulation;
+        SCENARIOS.forEach(sc => {
+            const btn    = document.getElementById('btn-sim-' + sc);
+            const badge  = document.getElementById('badge-' + sc);
+            const card   = document.getElementById('fc-' + sc);
+            const result = document.getElementById({'cpu':'cpuSimResult','memory':'memSimResult','disk':'diskSimResult','network':'networkSimResult'}[sc]);
+            if (active === sc) {
+                btn.disabled        = true;
+                btn.textContent     = 'Simulation Active';
+                badge.style.display = 'inline-block';
+                card.classList.add('card-active');
+                if (result && !result.textContent)
+                    result.textContent = s.simulation_message;
+                result.className = 'failure-result success';
+            } else if (active && active !== sc) {
+                btn.disabled    = true;
+                btn.textContent = 'Another sim active';
+            } else {
+                btn.disabled    = false;
+                btn.textContent = 'Start Simulation';
+                badge.style.display = 'none';
+                card.classList.remove('card-active');
+            }
+        });
+    } catch(e) { console.warn('State error:', e); }
+}
+
+// ── Simulate ──────────────────────────────────────────────────────────────
+async function simulate(scenario) {
+    const resultEl = document.getElementById({'cpu':'cpuSimResult','memory':'memSimResult','disk':'diskSimResult','network':'networkSimResult'}[scenario]);
+    const btn      = document.getElementById('btn-sim-' + scenario);
+    resultEl.textContent = 'Starting...';
+    resultEl.className   = 'failure-result pending';
+    btn.disabled         = true;
+    btn.textContent      = 'Starting...';
+
+    let url = '/api/simulate/' + scenario;
+    if (scenario === 'cpu')    url += '?duration=' + document.getElementById('cpuDur').value;
+    if (scenario === 'memory') url += '?size_mb=' + document.getElementById('memMB').value + '&duration=' + document.getElementById('memDur').value;
+    if (scenario === 'disk')   url += '?size_gb='  + document.getElementById('diskSize').value;
+
+    try {
+        const d = await (await fetch(url, { method: 'POST' })).json();
+        resultEl.textContent = d.message;
+        resultEl.className   = 'failure-result ' + (d.success ? 'success' : 'error');
+        refreshState();
+    } catch(e) {
+        resultEl.textContent = 'Request failed: ' + e.message;
+        resultEl.className   = 'failure-result error';
+        btn.disabled         = false;
+        btn.textContent      = 'Start Simulation';
+    }
+}
+
+setInterval(refreshMetrics, 2000);
+setInterval(refreshState,   5000);
+refreshMetrics();
+refreshState();
+</script>
+{% endblock %}
