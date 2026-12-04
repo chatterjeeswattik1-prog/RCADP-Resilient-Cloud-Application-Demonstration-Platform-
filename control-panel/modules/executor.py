@@ -1,6 +1,9 @@
 import logging
 import httpx
 
+from modules import demo
+from modules.demo import DEMO_MODE
+
 logger   = logging.getLogger(__name__)
 TARGET   = "rcadp-target"
 
@@ -41,6 +44,8 @@ def _strip_mux(raw: bytes) -> str:
 
 def run(command: str, timeout: int = 10) -> dict:
     logger.info("EXEC [%s]: %s", TARGET, command)
+    if DEMO_MODE:
+        return demo.execute(command)
     try:
         with _http() as client:
             # Create exec session

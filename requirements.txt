@@ -1,0 +1,6 @@
+# Dependencies for the Vercel deployment (demo mode).
+# The container build uses control-panel/requirements.txt instead.
+fastapi==0.111.0
+jinja2==3.1.4
+psutil==5.9.8
+httpx==0.27.0

@@ -1,33 +1,29 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-    <meta charset="UTF-8">
-    <title>RCADP Target Application</title>
-    <style>
-        body {
-            font-family: monospace;
-            background: #0d1117;
-            color: #c9d1d9;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            height: 100vh;
-            margin: 0;
-        }
-        .box {
-            border: 1px solid #30363d;
-            padding: 40px 60px;
-            text-align: center;
-        }
-        h1 { color: #58a6ff; font-size: 18px; letter-spacing: 2px; }
-        p  { color: #8b949e; font-size: 13px; margin-top: 12px; }
-    </style>
+<meta charset="UTF-8">
+<title>rcadp-target</title>
+<style>
+    body { font: 14px/1.6 ui-monospace, "SFMono-Regular", Consolas, monospace; background: #0d1015; color: #cfd6de; margin: 40px; }
+    h1   { font-size: 18px; margin: 0 0 4px; }
+    .ok  { color: #4cb35e; }
+    table { border-collapse: collapse; margin-top: 16px; }
+    td   { padding: 2px 24px 2px 0; }
+    td:first-child { color: #7c8794; }
+    hr   { border: 0; border-top: 1px solid #262d38; margin: 20px 0 8px; }
+    small { color: #525c68; }
+</style>
 </head>
 <body>
-    <div class="box">
-        <h1>TARGET APPLICATION — RUNNING</h1>
-        <p>Nginx is serving this page. This container is the failure target.</p>
-        <p>Use the Control Panel to inject failures and observe behaviour.</p>
-    </div>
+<h1>rcadp-target <span class="ok">[200 OK]</span></h1>
+<div>nginx is serving requests. This container is the failure target for the RCADP control panel.</div>
+<table>
+    <tr><td>server</td><td>nginx, listening on :8080</td></tr>
+    <tr><td>container</td><td>rcadp-target</td></tr>
+    <tr><td>limits</td><td>cpuset 0-1, memory 512M, /tmp tmpfs 3G</td></tr>
+    <tr><td>health</td><td>GET /health -&gt; 200</td></tr>
+</table>
+<hr>
+<small>nginx</small>
 </body>
 </html>

@@ -1,0 +1,8 @@
+# Only the control panel is deployed to Vercel; the target container
+# and Podman scripts are for running the real platform on a Linux host.
+target-app/
+*.sh
+*.bak
+control-panel/Dockerfile
+__pycache__/
+*.pyc

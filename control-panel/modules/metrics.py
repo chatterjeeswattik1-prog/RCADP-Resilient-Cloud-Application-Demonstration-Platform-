@@ -18,6 +18,9 @@ import os
 import psutil
 import httpx
 
+from modules import demo
+from modules.demo import DEMO_MODE
+
 PODMAN_SOCKET = "/run/podman/podman.sock"
 TARGET_NAME   = "rcadp-target"
 
@@ -190,6 +193,8 @@ def get_disk() -> dict:
 
 
 def get_all_metrics() -> dict:
+    if DEMO_MODE:
+        return demo.metrics()
     return {
         "cpu":    get_cpu_percent(),
         "memory": get_memory(),

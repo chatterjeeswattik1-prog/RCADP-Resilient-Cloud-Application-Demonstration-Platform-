@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta http-equiv="refresh" content="5">
+<title>{{ status.code }} {{ "Bad Gateway" if status.code == 502 else "Gateway Timeout" }}</title>
+<style>
+    body { font: 14px/1.6 ui-monospace, "SFMono-Regular", Consolas, monospace; background: #0d1015; color: #cfd6de; margin: 40px; }
+    h1   { font-size: 18px; margin: 0 0 4px; color: #e5534b; }
+    pre  { background: #13171d; border: 1px solid #262d38; padding: 10px 12px; margin: 16px 0; color: #f0857e; white-space: pre-wrap; }
+    a    { color: #5aa2f0; }
+    hr   { border: 0; border-top: 1px solid #262d38; margin: 20px 0 8px; }
+    small { color: #525c68; }
+</style>
+</head>
+<body>
+<h1>{{ status.code }} {{ "Bad Gateway" if status.code == 502 else "Gateway Timeout" }}</h1>
+<div>upstream rcadp-target:8080 is unavailable.</div>
+<pre>error: {{ status.reason | lower }}
+{{ status.detail }}</pre>
+<div>Auto-refresh every 5s. Fix it from the <a href="/">control panel</a>.</div>
+<hr>
+<small>rcadp demo proxy</small>
+</body>
+</html>

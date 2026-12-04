@@ -4,46 +4,46 @@
 {% block content %}
 <div class="page-header">
     <div>
-        <h1>Log Viewer</h1>
-        <p class="page-desc">
-            Nginx access log, error log, and kernel messages from <code>rcadp-target</code>.
-            The access log streams live — new lines appear as Nginx writes them.
-        </p>
+        <h1><span class="crumb">logs /</span> rcadp-target</h1>
+        <p class="page-sub">nginx access + error log, kernel ring buffer. access.log streams live.</p>
     </div>
     <div class="header-actions">
-        <button class="btn btn-sm" onclick="loadAllLogs()">Refresh All</button>
+        <button class="btn" onclick="loadAllLogs()">refresh</button>
     </div>
 </div>
 
-<section class="section">
+<section class="section card log-panel">
     <div class="log-toolbar">
-        <h2 class="section-heading" style="margin:0">Access Log — Live Stream</h2>
-        <div style="display:flex; gap:8px; margin-left:auto;">
-            <button class="btn btn-sm" onclick="toggleStream()" id="streamToggle">Pause</button>
-            <button class="btn btn-sm" onclick="clearLog('accessLog')">Clear Display</button>
+        <h2 class="section-heading">access.log</h2>
+        <span class="live-tag" id="liveTag">LIVE</span>
+        <span class="section-note">/tmp/nginx_access.log</span>
+        <div class="tools">
+            <button class="btn btn-sm" onclick="toggleStream()" id="streamToggle">pause</button>
+            <button class="btn btn-sm" onclick="clearLog('accessLog')">clear</button>
         </div>
     </div>
     <div class="log-box" id="accessLog">
-        <div class="log-line muted">Waiting for log stream...</div>
+        <div class="log-line muted">Waiting for log stream…</div>
     </div>
 </section>
 
-<section class="section">
+<section class="section card log-panel">
     <div class="log-toolbar">
-        <h2 class="section-heading" style="margin:0">Error Log</h2>
+        <h2 class="section-heading">error.log</h2>
+        <span class="section-note">/tmp/nginx_error.log</span>
     </div>
     <div class="log-box" id="errorLog">
-        <div class="log-line muted">Loading...</div>
+        <div class="log-line muted">Loading…</div>
     </div>
 </section>
 
-<section class="section">
+<section class="section card log-panel">
     <div class="log-toolbar">
-        <h2 class="section-heading" style="margin:0">Kernel Messages (dmesg)</h2>
-        <span class="section-note">OOM kill events will appear here during memory exhaustion.</span>
+        <h2 class="section-heading">dmesg</h2>
+        <span class="section-note">kernel ring buffer · OOM kills show up here</span>
     </div>
     <div class="log-box" id="dmesgLog">
-        <div class="log-line muted">Loading...</div>
+        <div class="log-line muted">Loading…</div>
     </div>
 </section>
 {% endblock %}
@@ -57,6 +57,7 @@ async function loadAllLogs() {
     try {
         const r = await fetch('/api/logs?lines=50');
         const d = await r.json();
+        renderLog('accessLog', d.access);
         renderLog('errorLog', d.error);
         renderLog('dmesgLog', d.dmesg);
     } catch(e) {
@@ -83,10 +84,12 @@ function renderLog(elementId, lines) {
 function startStream() {
     eventSource = new EventSource('/api/logs/stream');
     const box = document.getElementById('accessLog');
-    box.innerHTML = '';
 
     eventSource.onmessage = function(e) {
         if (!streaming) return;
+        const last = box.lastElementChild;
+        if (last && last.textContent === e.data) return;   // already shown by the initial load
+        box.querySelectorAll('.log-line.muted').forEach(el => el.remove());
         const div = document.createElement('div');
         div.className   = 'log-line log-new';
         div.textContent = e.data;
@@ -96,16 +99,14 @@ function startStream() {
     };
 
     eventSource.onerror = function() {
-        const div = document.createElement('div');
-        div.className   = 'log-line muted';
-        div.textContent = '[Stream disconnected — will retry]';
-        box.appendChild(div);
+        // EventSource reconnects automatically; nothing to show the user.
     };
 }
 
 function toggleStream() {
     streaming = !streaming;
-    document.getElementById('streamToggle').textContent = streaming ? 'Pause' : 'Resume';
+    document.getElementById('streamToggle').textContent = streaming ? 'pause' : 'resume';
+    document.getElementById('liveTag').style.visibility = streaming ? 'visible' : 'hidden';
 }
 
 function clearLog(id) {

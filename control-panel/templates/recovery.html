@@ -1,47 +1,55 @@
 {% extends "base.html" %}
-{% block title %}Recovery — {{ scenario | capitalize }}{% endblock %}
+{% set names = {"cpu": "cpu-starvation", "memory": "memory-exhaustion", "disk": "disk-exhaustion", "network": "network-partition"} %}
+{% block title %}recovery/{{ names.get(scenario, scenario) }}{% endblock %}
 
 {% block content %}
-{% if scenario == "memory" %}
-<div id="mem-monitor" style="
-    position: fixed; top: 70px; right: 20px; z-index: 999;
-    background: #1a1a2e; border: 1px solid #333; border-radius: 8px;
-    padding: 12px 16px; min-width: 200px; font-family: monospace;
-">
-    <div style="font-size:0.7rem;color:#888;margin-bottom:6px;text-transform:uppercase;letter-spacing:1px;">Live Memory</div>
-    <div id="mm-bar-wrap" style="background:#2a2a3e;border-radius:4px;height:8px;margin-bottom:6px;">
-        <div id="mm-bar" style="background:#3b82f6;height:8px;border-radius:4px;width:0%;transition:width 0.5s;"></div>
+<div class="page-header">
+    <div>
+        <h1><span class="crumb">recovery /</span> <span class="mono">{{ names.get(scenario, scenario) }}</span></h1>
+        <p class="page-sub">run steps in order; each one escalates. read the output before moving on.</p>
     </div>
-    <div id="mm-text" style="font-size:0.85rem;color:#e2e8f0;">Loading...</div>
-    <div id="mm-source" style="font-size:0.65rem;color:#555;margin-top:3px;"></div>
+    <div class="header-actions">
+        <span>target: <span class="status-pill" id="recTargetLabel">--</span><span class="health-dot" id="recTargetDot"></span></span>
+        <a href="/" class="btn">back</a>
+    </div>
+</div>
+
+<div id="workflowContainer"></div>
+
+{% if scenario in ("cpu", "memory", "disk") %}
+<div class="float-monitor">
+    <div class="float-monitor-label">{{ scenario }} live</div>
+    <div class="progress-bar"><div class="progress-track"><div class="progress-fill" id="mm-bar"></div></div></div>
+    <div class="float-monitor-text" id="mm-text">Loading…</div>
 </div>
 <script>
 (function() {
-    async function pollMem() {
+    const KEY = "{{ scenario }}";
+    async function poll() {
         try {
             const d = await (await fetch('/api/metrics')).json();
-            const m = d.memory;
-            document.getElementById('mm-bar').style.width = m.percent + '%';
-            document.getElementById('mm-bar').style.background =
-                m.percent > 85 ? '#ef4444' : m.percent > 65 ? '#f59e0b' : '#3b82f6';
-            document.getElementById('mm-text').textContent =
-                m.used_mb + ' MB / ' + m.total_mb + ' MB (' + m.percent + '%)';
-            document.getElementById('mm-source').textContent = 'src: ' + (m.source || 'unknown');
+            let pct, text;
+            if (KEY === 'cpu')    { pct = d.cpu; text = d.cpu.toFixed(1) + '%'; }
+            if (KEY === 'memory') { pct = d.memory.percent; text = d.memory.used_mb + ' / ' + d.memory.total_mb + ' MB (' + d.memory.percent + '%)'; }
+            if (KEY === 'disk')   { pct = d.disk.percent; text = d.disk.used_gb + ' / ' + d.disk.total_gb + ' GB (' + d.disk.percent + '%)'; }
+            const bar = document.getElementById('mm-bar');
+            bar.style.width = Math.min(pct, 100) + '%';
+            bar.className = 'progress-fill' + (pct > 85 ? ' critical' : pct > 65 ? ' warning' : '');
+            document.getElementById('mm-text').textContent = text;
         } catch(e) {}
     }
-    pollMem();
-    setInterval(pollMem, 2000);
+    poll();
+    setInterval(poll, 2000);
 })();
 </script>
 {% endif %}
-<div class="page-header" style="display:flex;align-items:flex-start;justify-content:space-between">
-    <div>
-        <h1>{{ scenario | capitalize }} — Recovery Workflow</h1>
-        <p class="page-sub">Graduated recovery. Run each step in order. Read output before proceeding. <strong>Never skip steps.</strong></p>
-    </div>
-    <a href="/" class="btn btn-sm" style="margin-top:4px">← Dashboard</a>
-</div>
-<div id="workflowContainer"></div>
+<script>
+RCADP.onTarget.push(t => {
+    document.getElementById('recTargetDot').className = 'health-dot ' + (t.up ? 'healthy' : 'critical');
+    document.getElementById('recTargetLabel').textContent = t.up ? 'UP' : 'DOWN';
+    document.getElementById('recTargetLabel').className = 'status-pill ' + (t.up ? 'up' : 'down');
+});
+</script>
 {% endblock %}
 
 {% block scripts %}

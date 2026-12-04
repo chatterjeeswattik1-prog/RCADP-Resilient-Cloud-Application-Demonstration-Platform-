@@ -1,59 +1,123 @@
+{% set target_href = target_url(request) %}
 <!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>RCADP — {% block title %}{% endblock %}</title>
+    <title>{% block title %}{% endblock %} - rcadp</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%230b0c0d'/%3E%3Ctext x='2' y='12' font-family='monospace' font-size='11' fill='%235fd0dc'%3E%3E_%3C/text%3E%3C/svg%3E">
     <link rel="stylesheet" href="/static/style.css">
+    <script>window.RCADP = { onTarget: [] };</script>
 </head>
 <body>
 
-<nav class="navbar">
-    <div class="nav-brand">
-        <span class="brand-mark">RCADP</span>
-        <span class="brand-sep">/</span>
-        <span class="brand-sub">Resilient Cloud Application Demo Platform</span>
+<header class="topbar">
+    <a class="brand" href="/">rcadp v{{ app_version }}</a>
+    <nav class="nav-links">
+        <a href="/"     class="nav-link {% if request.url.path == '/' or request.url.path.startswith('/recovery') %}active{% endif %}"><span class="k">1:</span>dashboard</a>
+        <a href="/logs" class="nav-link {% if request.url.path == '/logs' %}active{% endif %}"><span class="k">2:</span>logs</a>
+        <a href="/docs" class="nav-link" target="_blank" rel="noopener"><span class="k">3:</span>api</a>
+    </nav>
+    <div class="nav-right">
+        <a class="nav-stat" id="targetChip" href="{{ target_href }}" target="_blank" rel="noopener" title="open target app (t)">
+            <span class="health-dot" id="targetDot"></span>target:&nbsp;<span class="nav-state" id="targetChipLabel">--</span>
+        </a>
+        <span class="nav-stat nav-hide-sm"><span class="health-dot" id="healthDot"></span><span id="healthLabel">cpu --</span></span>
+        <span class="nav-hide-sm" id="clock">--:--:--</span>
     </div>
-    <div class="nav-links">
-        <a href="/"         class="nav-link {% if request.url.path == '/' %}active{% endif %}">Dashboard</a>
-        <a href="/logs"     class="nav-link {% if request.url.path == '/logs' %}active{% endif %}">Logs</a>
-        <a href="/docs"     class="nav-link" target="_blank">API Docs ↗</a>
+</header>
+
+{% if demo_mode %}
+<div class="demo-banner">
+    <div class="box">
+        <span class="box-title">demo mode</span>
+        <div>
+            <p>You're working in a private sandbox where <code>rcadp-target</code> is emulated, so it's safe to break things.
+            Failures, metrics and logs are emulated, and the recovery logic is the same code that runs against the real Podman platform.</p>
+        </div>
+        <div>
+            <p class="dim"># to work on the real thing: clone the git repo on your Linux machine (podman required), run setup.sh, then start.sh</p>
+            <div class="cmd">
+                <code id="realCmd">git clone {{ repo_url }} &amp;&amp; cd {{ repo_dir }} &amp;&amp; ./setup.sh &amp;&amp; ./start.sh</code>
+                <button class="btn" onclick="copyCmd(this)">copy</button>
+            </div>
+        </div>
     </div>
-    <div class="nav-health">
-        <span class="health-dot" id="healthDot"></span>
-        <span class="health-label" id="healthLabel">Checking...</span>
-    </div>
+</div>
+{% endif %}
+
+<main class="main-wrap">
+    {% block content %}{% endblock %}
+</main>
+
+<nav class="keybar">
+    <a href="/"><b>1</b>Dashboard</a>
+    <a href="/logs"><b>2</b>Logs</a>
+    <a href="/docs" target="_blank" rel="noopener"><b>3</b>API</a>
+    <a href="{{ target_href }}" target="_blank" rel="noopener"><b>t</b>Target</a>
+    {% if demo_mode %}<span onclick="resetDemo()"><b>R</b>Reset</span>{% endif %}
+    <a href="{{ repo_url | replace('.git', '') }}" target="_blank" rel="noopener"><b>g</b>Source</a>
+    <span class="ver">fastapi · nginx · podman</span>
 </nav>
 
-<div class="main-wrap">
-    {% block content %}{% endblock %}
-</div>
+<footer class="footer"></footer>
 
 <script>
-async function pollHealth() {
+async function resetDemo() {
+    if (!confirm('Reset sandbox? All emulated state is discarded.')) return;
+    await fetch('/api/demo/reset', { method: 'POST' });
+    window.location.href = '/';
+}
+function copyCmd(btn) {
+    navigator.clipboard.writeText(document.getElementById('realCmd').textContent).then(() => {
+        btn.textContent = 'copied';
+        setTimeout(() => btn.textContent = 'copy', 1500);
+    });
+}
+
+async function pollTarget() {
+    const label = document.getElementById('targetChipLabel');
     try {
-        const r = await fetch('/api/metrics');
-        const d = await r.json();
-        const dot   = document.getElementById('healthDot');
-        const label = document.getElementById('healthLabel');
-        const cpu = parseFloat(d.cpu).toFixed(1);
-        if (cpu > 85) {
-            dot.className     = 'health-dot critical';
-            label.textContent = 'Host CPU ' + cpu + '% — CRITICAL';
-        } else if (cpu > 65) {
-            dot.className     = 'health-dot warning';
-            label.textContent = 'Host CPU ' + cpu + '% — WARNING';
-        } else {
-            dot.className     = 'health-dot healthy';
-            label.textContent = 'Host CPU ' + cpu + '% — Normal';
-        }
+        const t = await (await fetch('/api/target')).json();
+        label.textContent = t.up ? 'UP' : 'DOWN';
+        label.className   = 'nav-state ' + (t.up ? 'up' : 'down');
+        RCADP.onTarget.forEach(fn => fn(t));
     } catch {
-        document.getElementById('healthDot').className  = 'health-dot unknown';
-        document.getElementById('healthLabel').textContent = 'Target unreachable';
+        label.textContent = '??';
+        label.className   = 'nav-state';
     }
 }
-pollHealth();
-setInterval(pollHealth, 2000);
+async function pollHealth() {
+    try {
+        const d = await (await fetch('/api/metrics')).json();
+        document.getElementById('healthLabel').textContent = 'cpu ' + parseFloat(d.cpu).toFixed(1) + '%';
+    } catch {
+        document.getElementById('healthLabel').textContent = 'cpu --';
+    }
+}
+function tick() {
+    document.getElementById('clock').textContent = new Date().toTimeString().slice(0, 8);
+}
+
+// keyboard shortcuts (ignored while typing in an input)
+document.addEventListener('keydown', e => {
+    if (e.ctrlKey || e.metaKey || e.altKey || /INPUT|TEXTAREA/.test(document.activeElement.tagName)) return;
+    const keys = {
+        '1': () => location.href = '/',
+        '2': () => location.href = '/logs',
+        '3': () => window.open('/docs', '_blank'),
+        't': () => window.open('{{ target_href }}', '_blank'),
+        'g': () => window.open('{{ repo_url | replace(".git", "") }}', '_blank'),
+        {% if demo_mode %}'R': resetDemo,{% endif %}
+    };
+    if (keys[e.key]) { e.preventDefault(); keys[e.key](); }
+});
+
+document.addEventListener('DOMContentLoaded', () => {
+    pollTarget(); setInterval(pollTarget, 3000);
+    pollHealth(); setInterval(pollHealth, 2000);
+    tick(); setInterval(tick, 1000);
+});
 </script>
 
 {% block scripts %}{% endblock %}
